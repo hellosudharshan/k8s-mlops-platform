@@ -1,0 +1,11 @@
+.git
+.venv
+data
+model
+terraform
+charts
+docs
+tests
+load
+scripts
+.github

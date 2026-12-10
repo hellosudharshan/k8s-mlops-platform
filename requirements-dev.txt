@@ -1,0 +1,7 @@
+# Training (used in the Docker build stage) + tests and lint
+-r app/requirements.txt
+pyarrow==26.0.1
+requests==2.34.2
+httpx==0.29.0
+pytest==9.2.0
+ruff==0.17.6
