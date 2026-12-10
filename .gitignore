@@ -1,0 +1,22 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Secrets, cluster access and Terraform state: never committed
+.env
+*.kubeconfig
+kubeconfig*
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/.terraform.lock.hcl.bak
+*.tfvars
+
+# Build / test output
+model/
+data/
+docs/k6-summary.json
+docs/hpa-watch.log
