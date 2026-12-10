@@ -20,6 +20,17 @@ resources:
 config:
   LOG_LEVEL: info
 
+autoscaling:
+  enabled: true
+  minReplicas: 1
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 50  # of the CPU *request* (100m)
+  scaleDownStabilizationSeconds: 60   # default is 300; shorter so the load test shows scale-down
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
 service:
   port: 80
 

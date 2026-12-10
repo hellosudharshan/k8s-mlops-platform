@@ -5,7 +5,9 @@ metadata:
   labels:
     {{- include "model-api.labels" . | nindent 4 }}
 spec:
-  replicas: {{ .Values.replicaCount }}
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}  # with autoscaling on, the HPA owns the replica count
+  {{- end }}
   selector:
     matchLabels:
       {{- include "model-api.selectorLabels" . | nindent 6 }}
@@ -17,6 +19,11 @@ spec:
         # restart pods when the config changes
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: model-api
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -29,3 +36,29 @@ spec:
                 name: {{ .Release.Name }}-config
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp  # the root filesystem is read-only
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # readiness: only send traffic once the model is loaded
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          # liveness: restart the container if the process hangs
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 3
+      volumes:
+        - name: tmp
+          emptyDir: {}

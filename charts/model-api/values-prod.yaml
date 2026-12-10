@@ -1,6 +1,11 @@
 # What a production cluster would use: more replicas, more resources
 replicaCount: 2
 
+autoscaling:
+  minReplicas: 2
+  maxReplicas: 10
+  scaleDownStabilizationSeconds: 300
+
 resources:
   requests:
     cpu: 250m
