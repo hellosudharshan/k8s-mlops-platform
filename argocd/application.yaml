@@ -1,0 +1,33 @@
+# GitOps: Argo CD keeps the model-api namespace equal to what is in Git.
+# It watches the `deploy` branch, where CI writes the image tag after each build
+# (main stays untouched by bots). Change the chart or values in Git -> Argo CD syncs.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: model-api
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/hellosudharshan/k8s-mlops-platform.git
+    targetRevision: deploy
+    path: charts/model-api
+    helm:
+      valueFiles:
+        - values-dev.yaml
+        - values-image.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: model-api
+  syncPolicy:
+    automated:
+      prune: true     # delete resources that were removed from Git
+      selfHeal: true  # undo manual changes made with kubectl
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 2m
