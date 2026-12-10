@@ -1,4 +1,4 @@
 # Image tag deployed by Argo CD. On main this is "latest"; CI sets the commit SHA
 # on the `deploy` branch after each build.
 image:
-  tag: latest
+  tag: "f4f4b3de38b7a39b1db0869603cad228adfa0b68"
