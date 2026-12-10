@@ -31,6 +31,13 @@ podDisruptionBudget:
   enabled: true
   minAvailable: 1
 
+monitoring:
+  serviceMonitor: true    # Prometheus scrapes /metrics every 15s
+  alerts: true            # PrometheusRule: error rate and p95 latency
+  dashboard: true         # Grafana dashboard ConfigMap (loaded by the Grafana sidecar)
+  errorRateThreshold: 0.05
+  p95LatencyThresholdSeconds: 0.5
+
 service:
   port: 80
 

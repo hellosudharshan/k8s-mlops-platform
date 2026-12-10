@@ -1,0 +1,13 @@
+{{- if .Values.monitoring.dashboard }}
+# The Grafana sidecar loads every ConfigMap labelled grafana_dashboard=1
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-dashboard
+  labels:
+    grafana_dashboard: "1"
+    {{- include "model-api.labels" . | nindent 4 }}
+data:
+  model-api.json: |-
+    {{- .Files.Get "dashboards/model-api.json" | nindent 4 }}
+{{- end }}

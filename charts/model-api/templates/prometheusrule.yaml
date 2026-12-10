@@ -1,0 +1,32 @@
+{{- if .Values.monitoring.alerts }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "model-api.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: model-api
+      rules:
+        - alert: ModelApiHighErrorRate
+          expr: |
+            sum(rate(http_errors_total{namespace="{{ .Release.Namespace }}"}[2m]))
+              / sum(rate(http_requests_total{namespace="{{ .Release.Namespace }}"}[2m]))
+              > {{ .Values.monitoring.errorRateThreshold }}
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "More than 5% of model API requests fail with 5xx"
+        - alert: ModelApiHighLatencyP95
+          expr: |
+            histogram_quantile(0.95, sum by (le) (rate(
+              http_request_duration_seconds_bucket{namespace="{{ .Release.Namespace }}", path="/predict"}[2m]
+            ))) > {{ .Values.monitoring.p95LatencyThresholdSeconds }}
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "p95 latency of /predict is above 500 ms"
+{{- end }}
