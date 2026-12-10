@@ -17,13 +17,15 @@ def main():
     k6 = json.loads((DOCS / "k6-summary.json").read_text())["metrics"]
     dur, reqs = k6["http_req_duration"]["values"], k6["http_reqs"]["values"]
     failed = k6["http_req_failed"]["values"]["rate"]
+    failed_count = k6["http_req_failed"]["values"].get("passes", 0)  # requests that failed
 
     start = rows[0]["time"]
     before, after = rows[0], rows[-1]
     peak = max(rows, key=lambda r: r["ready_pods"])
     first_scale = next((r for r in rows if r["ready_pods"] > before["ready_pods"]), None)
+    lowest = min(r["ready_pods"] for r in rows if r["time"] > peak["time"])  # the HPA minimum
     back_down = next((r for r in rows if r["time"] > peak["time"]
-                      and r["ready_pods"] == before["ready_pods"]), None)
+                      and r["ready_pods"] == lowest), None)
 
     def t(r):
         return f"+{r['time'] - start}s" if r else "-"
@@ -54,7 +56,7 @@ def main():
         "|---|---|---|---|---|---|---|---|",
         f"| {reqs['count']:,} | {reqs['rate']:.1f} | {reqs['rate'] * 20:.0f} | {dur['med']:.0f} ms"
         f" | {dur['p(95)']:.0f} ms | {dur['p(99)']:.0f} ms | {dur['max']:.0f} ms"
-        f" | {failed * 100:.2f}% |",
+        f" | {failed * 100:.2f}% ({failed_count}) |",
         "",
         "## Timeline (every 30 s)",
         "",

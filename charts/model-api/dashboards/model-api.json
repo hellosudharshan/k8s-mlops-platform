@@ -115,7 +115,9 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
@@ -132,7 +134,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "(sum(rate(http_errors_total{namespace=\"model-api\"}[1m])) or vector(0)) / clamp_min(sum(rate(http_requests_total{namespace=\"model-api\"}[1m])), 0.001)",
+          "expr": "(sum(rate(http_errors_total{namespace=\"model-api\"}[1m])) or vector(0)) / sum(rate(http_requests_total{namespace=\"model-api\"}[1m]))",
           "legendFormat": "error rate"
         }
       ]
