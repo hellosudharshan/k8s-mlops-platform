@@ -1,0 +1,66 @@
+name: Release
+
+# On push to main: build the image, scan it, push it to ghcr.io with the commit SHA
+# as the tag, then write that tag on the `deploy` branch, which Argo CD watches.
+# Only the built-in GITHUB_TOKEN is used.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # push the deploy branch
+  packages: write   # push to ghcr.io
+
+env:
+  IMAGE: ghcr.io/hellosudharshan/model-api
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Build the image
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }},${{ env.IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan with Trivy (fail on CRITICAL)
+        # pinned to the commit of v0.36.0: tags can be moved, commits cannot
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push to ghcr.io
+        run: |
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"
+
+      - name: Update the image tag on the deploy branch (Argo CD picks it up)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B deploy
+          sed -i "s/^  tag: .*/  tag: \"${GITHUB_SHA}\"/" charts/model-api/values-image.yaml
+          git commit -am "deploy: model-api ${GITHUB_SHA::7}"
+          git push --force origin deploy

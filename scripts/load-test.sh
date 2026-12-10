@@ -7,10 +7,13 @@ LOG=docs/hpa-watch.log
 PY=$(command -v python3 || command -v python)
 mkdir -p docs
 
+hpa() { kubectl -n $NS get hpa model-api -o jsonpath="{.$1}" 2>/dev/null || true; }
+
 sample() {  # time, CPU % of request, HPA current/desired replicas, ready pods
-  local hpa cpu cur des ready
-  hpa=$(kubectl -n $NS get hpa model-api -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization} {.status.currentReplicas} {.status.desiredReplicas}')
-  read -r cpu cur des <<< "$hpa"
+  local cpu cur des ready
+  cpu=$(hpa 'status.currentMetrics[0].resource.current.averageUtilization')
+  cur=$(hpa 'status.currentReplicas')
+  des=$(hpa 'status.desiredReplicas')
   ready=$(kubectl -n $NS get deploy model-api -o jsonpath='{.status.readyReplicas}')
   echo "$(date +%s),${cpu:-0},${cur:-0},${des:-0},${ready:-0}"
 }
@@ -29,8 +32,8 @@ k6 run --quiet load/k6.js | tee docs/k6-stdout.txt
 
 echo "== waiting for the HPA to scale back down (up to 6 minutes)"
 for _ in $(seq 1 36); do
-  replicas=$(kubectl -n $NS get hpa model-api -o jsonpath='{.status.currentReplicas}')
-  min=$(kubectl -n $NS get hpa model-api -o jsonpath='{.spec.minReplicas}')
+  replicas=$(hpa 'status.currentReplicas')
+  min=$(hpa 'spec.minReplicas')
   [ "$replicas" = "$min" ] && break
   sleep 10
 done

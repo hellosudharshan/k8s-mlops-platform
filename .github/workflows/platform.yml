@@ -1,0 +1,182 @@
+name: Platform (kind end-to-end)
+
+# The whole platform on a GitHub-hosted runner, exactly like on a laptop:
+# make up -> make deploy -> curl via the ingress -> GitOps change + rollback ->
+# make load (HPA) -> Prometheus/Grafana checks -> make test -> make down -> make up again.
+# Free for public repos; no cloud resources. Runs after each successful Release.
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write  # temporary branch for the GitOps demo (deleted at the end)
+  actions: read
+
+jobs:
+  platform:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DEMO_BRANCH: gitops-demo-${{ github.run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - uses: grafana/setup-k6-action@v1.3.0
+        with:
+          k6-version: 1.8.3
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt playwright==1.65.3
+
+      - name: make up (from a clean state)
+        run: |
+          start=$(date +%s)
+          make up
+          echo "make up took $(( $(date +%s) - start ))s"
+          kubectl get nodes -o wide
+          kubectl get pods -A
+
+      - name: make deploy (Argo CD syncs the chart from the deploy branch)
+        run: |
+          make deploy
+          bash scripts/wait-for-app.sh
+          kubectl -n model-api get deploy,svc,ingress,hpa,pdb,servicemonitor,prometheusrule
+          echo "image: $(kubectl -n model-api get deploy model-api -o jsonpath='{.spec.template.spec.containers[0].image}')"
+
+      - name: curl the API through the ingress (http://localhost)
+        run: |
+          curl -sf http://localhost/health; echo
+          curl -sf -X POST http://localhost/predict -H 'Content-Type: application/json' \
+            -d '{"PULocationID": 43, "DOLocationID": 151, "trip_distance": 1.8, "pickup_datetime": "2024-03-05T08:30:00"}'; echo
+          curl -sf http://localhost/model-info; echo
+          curl -sf http://localhost/metrics | grep -E '^(predictions_total|http_requests_total)'
+
+      - name: make test
+        run: make test
+
+      - name: GitOps - change Git, Argo CD rolls it out
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin deploy
+          git checkout -b "$DEMO_BRANCH" origin/deploy
+          printf '\nautoscaling:\n  minReplicas: 2\n' >> charts/model-api/values-dev.yaml
+          git commit -qam "demo: run at least 2 replicas"
+          git push -q origin "$DEMO_BRANCH"
+          git checkout -q main
+          before=$(kubectl -n argocd get application model-api -o jsonpath='{.status.sync.revision}')
+          echo "before: revision ${before::7}, HPA minReplicas $(kubectl -n model-api get hpa model-api -o jsonpath='{.spec.minReplicas}')"
+          kubectl -n argocd patch application model-api --type merge \
+            -p "{\"spec\":{\"source\":{\"targetRevision\":\"$DEMO_BRANCH\"}}}"
+          start=$(date +%s)
+          until [ "$(kubectl -n model-api get hpa model-api -o jsonpath='{.spec.minReplicas}')" = "2" ]; do sleep 5; done
+          kubectl -n model-api rollout status deploy/model-api --timeout=300s
+          until [ "$(kubectl -n model-api get deploy model-api -o jsonpath='{.status.readyReplicas}')" = "2" ]; do sleep 5; done
+          echo "after: revision $(kubectl -n argocd get application model-api -o jsonpath='{.status.sync.revision}' | cut -c1-7)," \
+               "HPA minReplicas 2, ready pods 2 ($(( $(date +%s) - start ))s after the Git change)"
+
+      - name: GitOps - rollback with Argo CD history
+        run: |
+          VERSION=$(kubectl -n argocd get deploy argo-cd-argocd-server -o jsonpath='{.spec.template.spec.containers[0].image}' | sed 's/.*://')
+          curl -sSL -o /usr/local/bin/argocd "https://github.com/argoproj/argo-cd/releases/download/${VERSION}/argocd-linux-amd64"
+          chmod +x /usr/local/bin/argocd
+          kubectl config set-context --current --namespace=argocd
+          # a rollback needs auto-sync off, otherwise Argo CD would re-apply Git right away
+          kubectl -n argocd patch application model-api --type json -p '[{"op":"remove","path":"/spec/syncPolicy/automated"}]'
+          argocd app history model-api --core
+          previous=$(kubectl -n argocd get application model-api -o json \
+            | python -c "import json,sys; print(json.load(sys.stdin)['status']['history'][-2]['id'])")
+          argocd app rollback model-api "$previous" --core
+          until [ "$(kubectl -n model-api get hpa model-api -o jsonpath='{.spec.minReplicas}')" = "1" ]; do sleep 5; done
+          echo "rolled back to history id $previous: HPA minReplicas $(kubectl -n model-api get hpa model-api -o jsonpath='{.spec.minReplicas}')"
+          argocd app history model-api --core
+          # back to normal: follow the deploy branch with auto-sync again
+          kubectl -n argocd patch application model-api --type merge -p \
+            '{"spec":{"source":{"targetRevision":"deploy"},"syncPolicy":{"automated":{"prune":true,"selfHeal":true}}}}'
+          kubectl config set-context --current --namespace=default
+          git push -q origin --delete "$DEMO_BRANCH"
+          bash scripts/wait-for-app.sh
+
+      - name: make load (HPA scales up and down) + screenshots during the load
+        run: |
+          make load > load.log 2>&1 &
+          LOAD=$!
+          sleep 150
+          kubectl -n model-api get hpa model-api | tee hpa.txt
+          echo >> hpa.txt
+          kubectl -n model-api get pods -l app.kubernetes.io/name=model-api >> hpa.txt
+          kubectl -n model-api get hpa model-api -o jsonpath='{.status.currentReplicas}' > peak-replicas.txt
+          export GRAFANA_PASSWORD=$(terraform -chdir=terraform output -raw grafana_admin_password)
+          export ARGOCD_PASSWORD=$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
+          export HPA_TEXT=hpa.txt
+          python -m playwright install --with-deps chromium > /dev/null
+          python scripts/screenshots.py grafana argocd hpa
+          # Grafana has live data: query Prometheus through Grafana's API
+          curl -sf -u "admin:$GRAFANA_PASSWORD" "http://grafana.localhost/api/search?query=Model%20API" | head -c 300; echo
+          wait $LOAD
+          cat load.log
+          echo "===== docs/load-test.md"; cat docs/load-test.md
+
+      - name: Prometheus - target up and alert rules loaded
+        run: |
+          kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090 > /dev/null 2>&1 &
+          sleep 5
+          curl -s 'http://localhost:9090/api/v1/query?query=up%7Bnamespace%3D%22model-api%22%7D' | python -c \
+            "import json,sys; print('scrape targets up:', [r['value'][1] for r in json.load(sys.stdin)['data']['result']])"
+          curl -s 'http://localhost:9090/api/v1/rules' | python -c \
+            "import json,sys; print('alert rules:', [r['name'] for g in json.load(sys.stdin)['data']['groups'] if g['name']=='model-api' for r in g['rules']])"
+          curl -s 'http://localhost:9090/api/v1/query?query=sum(increase(predictions_total%7Bnamespace%3D%22model-api%22%7D%5B15m%5D))' | python -c \
+            "import json,sys; print('trips predicted in the last 15 min:', json.load(sys.stdin)['data']['result'][0]['value'][1])"
+
+      - name: Screenshot of a green CI run
+        run: |
+          export CI_RUN_URL=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --status success -L 1 --json url --jq '.[0].url')
+          echo "$CI_RUN_URL"
+          python scripts/screenshots.py ci
+
+      - name: make down, then make up again (rebuild from code)
+        run: |
+          make down
+          echo "cluster containers left: $(docker ps --format '{{.Names}}' | grep -c mlops || true)"
+          start=$(date +%s)
+          make up
+          echo "second make up took $(( $(date +%s) - start ))s"
+          make deploy
+          bash scripts/wait-for-app.sh
+          curl -sf -X POST http://localhost/predict -H 'Content-Type: application/json' \
+            -d '{"PULocationID": 43, "DOLocationID": 151, "trip_distance": 1.8, "pickup_datetime": "2024-03-05T08:30:00"}'; echo
+
+      - name: Screenshots and results (base64 so they can be copied from the log)
+        if: always()
+        run: |
+          for f in docs/images/*.png; do
+            [ -f "$f" ] || continue
+            echo "-----BEGIN $(basename "$f")-----"; base64 -w 100 "$f"; echo "-----END $(basename "$f")-----"
+          done
+          [ -f docs/hpa-watch.log ] && { echo "===== docs/hpa-watch.log"; cat docs/hpa-watch.log; }
+          [ -f docs/k6-summary.json ] && { echo "===== k6 summary"; python -c "import json; m=json.load(open('docs/k6-summary.json'))['metrics']; print({k: m[k]['values'] for k in ('http_reqs','http_req_duration','http_req_failed')})"; }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: platform-results
+          path: |
+            docs
+            load.log
+            hpa.txt
+
+      - name: make down
+        if: always()
+        run: make down || true
