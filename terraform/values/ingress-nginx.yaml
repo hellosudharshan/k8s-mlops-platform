@@ -1,0 +1,13 @@
+# kind setup: the controller binds ports 80/443 on the node, which kind maps to the host.
+controller:
+  hostPort:
+    enabled: true
+  service:
+    type: NodePort
+  watchIngressWithoutClass: true
+  ingressClassResource:
+    default: true
+  publishService:
+    enabled: false
+  extraArgs:
+    publish-status-address: localhost

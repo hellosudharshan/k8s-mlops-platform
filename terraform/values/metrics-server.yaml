@@ -1,0 +1,3 @@
+# kind's kubelets use self-signed certificates
+args:
+  - --kubelet-insecure-tls
