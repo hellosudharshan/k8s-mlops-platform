@@ -20,3 +20,4 @@ model/
 data/
 docs/k6-summary.json
 docs/hpa-watch.log
+docs/k6-stdout.txt
