@@ -1,0 +1,16 @@
+# What a production cluster would use: more replicas, more resources
+replicaCount: 2
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+config:
+  LOG_LEVEL: info
+
+ingress:
+  host: model-api.example.com

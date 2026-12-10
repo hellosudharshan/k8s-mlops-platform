@@ -1,0 +1,3 @@
+# Local kind cluster
+config:
+  LOG_LEVEL: debug
